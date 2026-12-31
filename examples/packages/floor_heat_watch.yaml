@@ -1,0 +1,342 @@
+# Separate from the controller. Never command a valve, boiler or pump.
+# Keep incident state across config-entry reloads. Prefix JSON to prevent HA native type conversion.
+xiaomi_maintenance:
+  anchor: sensor.lumi_cn_lumi_158d00044c0213_v1_temperature_p_2_1
+
+input_text:
+  xiaomi_device_update:
+    name: 小米设备列表维护记录
+    max: 255
+  floor_heat_watch_incident:
+    name: 地暖设备故障记录
+    max: 255
+  floor_heat_watch_cold:
+    name: 地暖低温计时
+    max: 255
+
+automation:
+  - id: floor_heat_watch_recovery
+    alias: Floor Heat Watch Recovery
+    description: 地暖设备离线或数据停滞确认、限次重载和恢复通知
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: time_pattern
+        seconds: '17'
+    actions:
+      - variables:
+          rooms: &heat_rooms
+            - key: zhu_wo
+              name: 主卧
+              temp: sensor.lumi_cn_lumi_158d00041f4592_v1_temperature_p_2_1
+              valve: switch.shuse_cn_2208034478_sskg6_on_p_3_1
+            - key: er_tong_fang
+              name: 儿童房
+              temp: sensor.lumi_cn_lumi_158d000406b1e1_v1_temperature_p_2_1
+              valve: switch.shuse_cn_2208034478_sskg6_on_p_4_1
+            - key: lao_ren_fang
+              name: 老人房
+              temp: sensor.lumi_cn_lumi_158d00044c0213_v1_temperature_p_2_1
+              valve: switch.yeelink_cn_358373839_sw1_on_p_3_1
+            - key: shu_fang
+              name: 书房
+              temp: sensor.lumi_cn_lumi_158d00044bc2eb_v1_temperature_p_2_1
+              valve: switch.yeelink_cn_404920863_sw1_on_p_2_1
+            - key: can_ting
+              name: 餐厅
+              temp: sensor.lumi_cn_lumi_158d00041e2f7c_v1_temperature_p_2_1
+              valve: switch.yeelink_cn_404920863_sw1_on_p_3_1
+            - key: qi_ju_shi
+              name: 起居室
+              temp: sensor.lumi_cn_lumi_158d0003cd3c36_v1_temperature_p_2_1
+              valve: switch.shuse_cn_2208034478_sskg6_on_p_2_1
+            - key: da_ting
+              name: 大厅
+              temp: sensor.lumi_cn_lumi_158d0003cd3c41_v1_temperature_p_2_1
+              valve: switch.yeelink_cn_358373839_sw1_on_p_2_1
+            - key: wan_ju_fang
+              name: 玩具房
+              temp: sensor.lumi_cn_lumi_158d0002b96514_v1_temperature_p_2_1
+              valve: switch.shuse_cn_2208034478_sskg6_on_p_10_1
+          pump: &heat_pump switch.lumi_cn_lumi_158d0001a5d316_v1_on_p_2_1
+          store_id: input_text.floor_heat_watch_incident
+          clock: "{{ as_timestamp(now()) | int }}"
+          active: &heat_active "{{ is_state('input_boolean.floor_heat_automation_enabled','on') }}"
+      - condition: template
+        value_template: "{{ states(store_id) != 'unavailable' }}"
+      - variables:
+          previous: "{{ states(store_id)[1:] | from_json({}) }}"
+          entry: "{{ config_entry_id(pump) }}"
+          missing: >-
+            {% set ns = namespace(bad=[]) %}
+            {% for r in rooms %}
+              {% if states(r.valve) not in ['on','off'] %}
+                {% set ns.bad = ns.bad + [r.name ~ '阀门'] %}
+              {% endif %}
+              {% if not is_number(states(r.temp)) %}
+                {% set ns.bad = ns.bad + [r.name ~ '温度计'] %}
+              {% endif %}
+            {% endfor %}
+            {% for r in rooms %}
+              {% set src = states[r.temp] %}
+              {% if src is not none and is_number(src.state) %}
+                {% set prefix = r.temp.split('_temperature_p_')[0] %}
+                {% set hum = states[prefix ~ '_relative_humidity_p_2_2'] %}
+                {% set bar = states[prefix ~ '_atmospheric_pressure_p_2_3'] %}
+                {% if clock - as_timestamp(src.last_reported) >= 14400 %}
+                  {% set ns.bad = ns.bad + [r.name ~ '温度计4小时未上报'] %}
+                {% elif hum is not none and bar is not none and is_number(hum.state) and is_number(bar.state)
+                    and clock - ([as_timestamp(src.last_changed), as_timestamp(hum.last_changed), as_timestamp(bar.last_changed)] | max) >= 43200 %}
+                  {% set ns.bad = ns.bad + [r.name ~ '温湿度及气压12小时未变化'] %}
+                {% endif %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.bad + (['循环泵'] if states(pump) not in ['on','off'] else []) }}
+      - variables:
+          began: "{{ previous.get('start', clock) }}"
+          tries: "{{ previous.get('tries', 0) }}"
+          good: "{{ previous.get('good', clock) }}"
+          last: "{{ previous.get('last', 0) }}"
+          warned: "{{ previous.get('warned', false) }}"
+      - variables:
+          age: "{{ clock - began }}"
+          clear: "{{ not missing and clock - good >= 180 }}"
+          detail: "{{ missing | join('、') }}"
+      - variables:
+          retry: >-
+            {{ active and missing | length > 0 and tries < 2
+               and age >= (300 if tries == 0 else 1800) and clock - last >= 1500
+               and (not states('input_text.xiaomi_device_update').endswith('running') or clock - as_timestamp(states.input_text.xiaomi_device_update.last_changed) >= 360)
+               and entry and config_entry_attr(entry,'domain') == 'xiaomi_home'
+               and config_entry_attr(entry,'state') == 'loaded' }}
+          alert: "{{ missing | length > 0 and age >= 600 and not warned }}"
+          restored: "{{ clear and (tries > 0 or warned) }}"
+      - variables:
+          record: >-
+            {% if missing %}
+              {{ dict(start=began, tries=tries + (1 if retry else 0),
+                      last=clock if retry else last, warned=warned or alert) }}
+            {% elif 'start' in previous and not clear and (tries or warned) %}
+              {{ dict(previous, good=good) }}
+            {% else %}
+              {{ dict(last=last) if clock - last < 1500 else {} }}
+            {% endif %}
+      - if: "{{ record != previous }}"
+        then:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.floor_heat_watch_incident
+            data:
+              value: "v{{ record | to_json }}"
+      - if: "{{ missing | length > 0 and age >= 180 }}"
+        then:
+          - action: persistent_notification.create
+            continue_on_error: true
+            data:
+              notification_id: floor_heat_watch_offline
+              title: 地暖设备离线或数据停滞
+              message: "{{ detail }}。已持续 {{ age // 60 }} 分钟，重载尝试 {{ record.tries }}/2。请检查米家和 HA。"
+        else:
+          - if: "{{ 'start' in previous and 'start' not in record }}"
+            then:
+              - action: persistent_notification.dismiss
+                continue_on_error: true
+                data:
+                  notification_id: floor_heat_watch_offline
+      - if: "{{ alert or restored or (retry and tries == 1) }}"
+        then:
+          - action: notify.mobile_app_terence_de_iphone17
+            continue_on_error: true
+            data:
+              title: "{{ '地暖设备已恢复连接' if restored else '地暖设备离线或数据停滞' }}"
+              message: >-
+                {% if restored %}设备状态已连续正常 3 分钟。请查看房间温度和供暖状态。
+                {% else %}{{ detail }}，持续 {{ age // 60 }} 分钟。
+                {{ '将进行最后一次重载。' if retry and tries == 1 else '' }}请检查米家和 HA。{% endif %}
+              data:
+                tag: floor_heat_watch_offline
+      # Commit the attempt before invoking a service which can time out.
+      - if: "{{ retry and is_state('input_boolean.floor_heat_automation_enabled','on') and states(store_id) == 'v' ~ (record | to_json) }}"
+        then:
+          - if: "{{ tries == 1 or '未上报' in detail or '未变化' in detail }}"
+            then:
+              - action: xiaomi_maintenance.update_devices
+                data:
+                  preview: false
+                response_variable: update_result
+                continue_on_error: true
+              - if: "{{ update_result is not defined or update_result is not mapping or not update_result.get('ok',false) }}"
+                then:
+                  - action: notify.mobile_app_terence_de_iphone17
+                    data:
+                      title: 小米设备列表更新失败
+                      message: "{{ detail }}。请手动检查小米集成的家庭、设备增删和登录状态。"
+            else:
+              - action: homeassistant.reload_config_entry
+                data:
+                  entry_id: "{{ entry }}"
+
+  - id: floor_heat_watch_temperature
+    alias: Floor Heat Watch Temperature
+    description: 逐房检查连续低温及阀门、锅炉、循环泵反馈
+    mode: single
+    triggers:
+      - trigger: time_pattern
+        seconds: '37'
+    actions:
+      - variables:
+          rooms: *heat_rooms
+          pump: *heat_pump
+          active: *heat_active
+          clock: "{{ as_timestamp(now()) | int }}"
+          store_id: input_text.floor_heat_watch_cold
+          boiler: climate.vaillant_plus_g9c9oxe7o9x7rp6h67ocnc_climate
+      - condition: template
+        value_template: "{{ states(store_id) != 'unavailable' }}"
+      - variables:
+          previous: "{{ states(store_id)[1:] | from_json({}) }}"
+          running: "{{ is_state(boiler,'heat') and is_state(pump,'on') and is_state_attr(boiler,'hvac_action','heating') }}"
+      # A negative timestamp means that this room has already been reported.
+      - variables:
+          result: >-
+            {% set ns = namespace(times=[], alerts=[], cold=[]) %}
+            {% for r in rooms %}
+              {% set key = 'floor_heat_' ~ r.key %}
+              {% set temp = states(r.temp) | float(none) %}
+              {% set target = states('input_number.' ~ key ~ '_target_temp') | float(none) %}
+              {% if active and is_state('input_boolean.' ~ key ~ '_enabled','on')
+                    and temp is not none and target is not none and target - temp >= 1.5
+                    and not (running and is_state(r.valve,'on')) %}
+                {% set old = previous.get(r.key, clock) %}
+                {% set due = clock - (old | abs) >= 1800 %}
+                {% set ns.times = ns.times + [(r.key, -(old | abs) if due else old)] %}
+                {% if due %}
+                  {% set line = r.name ~ ' ' ~ temp ~ '℃（目标 ' ~ target ~ '℃）' %}
+                  {% set ns.cold = ns.cold + [line] %}
+                  {% if old > 0 %}{% set ns.alerts = ns.alerts + [line] %}{% endif %}
+                {% endif %}
+              {% endif %}
+            {% endfor %}
+            {{ dict(times=dict(ns.times), alerts=ns.alerts, cold=ns.cold) }}
+      - if: "{{ result.times != previous }}"
+        then:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.floor_heat_watch_cold
+            data:
+              value: "v{{ result.times | to_json }}"
+      - if: "{{ result.cold | length > 0 }}"
+        then:
+          - action: persistent_notification.create
+            data:
+              notification_id: floor_heat_watch_cold
+              title: 地暖低温告警
+              message: "{{ result.cold | join('、') }}。连续 30 分钟偏低且未确认供暖，请检查。"
+        else:
+          - if: "{{ previous.values() | select('lt',0) | list | length > 0 }}"
+            then:
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: floor_heat_watch_cold
+      - if: "{{ result.alerts | length > 0 }}"
+        then:
+          - action: notify.mobile_app_terence_de_iphone17
+            data:
+              title: 地暖低温告警
+              message: "{{ result.alerts | join('、') }}。连续 30 分钟偏低且未确认供暖，请检查。"
+
+  - id: xiaomi_home_nightly_update
+    alias: Xiaomi Home Nightly Update
+    description: 每日凌晨优先利用供暖空闲时间更新设备列表，持续供暖时延至当天首次空闲
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: time_pattern
+        minutes: "/5"
+        seconds: "47"
+    actions:
+      - variables:
+          today: "{{ now().strftime('%Y%m%d') | int }}"
+          log_id: input_text.xiaomi_device_update
+          pump: *heat_pump
+          rooms: *heat_rooms
+          entry: "{{ config_entry_id(pump) }}"
+          previous: "{{ states(log_id) }}"
+          incident: "{{ states('input_text.floor_heat_watch_incident')[1:] | from_json({}) }}"
+      - condition: template
+        value_template: >-
+          {{ now().hour >= 1 and previous not in ['pending','unknown','unavailable'] and is_state('input_boolean.floor_heat_automation_enabled','on')
+             and not previous.startswith(today ~ ' ')
+             and 'start' not in incident and as_timestamp(now()) - incident.get('last',0) >= 1500
+             and config_entry_attr(entry,'domain') == 'xiaomi_home'
+             and config_entry_attr(entry,'state') == 'loaded' }}
+      - variables:
+          idle: >-
+            {% set ns = namespace(ok=true) %}
+            {% for id in [pump,'binary_sensor.wei_neng_wai_zhi_beng',
+                'climate.vaillant_plus_g9c9oxe7o9x7rp6h67ocnc_climate',
+                'binary_sensor.floor_heat_any_valve_on','binary_sensor.floor_heat_any_demand',
+                'binary_sensor.floor_heat_control_fault'] %}
+              {% if not is_state(id,'off') or as_timestamp(now()) - as_timestamp(states[id].last_changed) < 180 %}
+                {% set ns.ok = false %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.ok }}
+      - if: "{{ not idle }}"
+        then:
+          - if: "{{ now().hour == 6 and now().minute == 0 }}"
+            then:
+              - action: persistent_notification.create
+                data:
+                  notification_id: xiaomi_device_update
+                  title: 小米设备列表更新已顺延
+                  message: 凌晨没有合适的供暖空闲窗口，将在今天空闲时再检查。
+          - stop: 等待锅炉、泵和阀门稳定关闭
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.xiaomi_device_update
+        data:
+          value: "{{ today }} running"
+      - action: xiaomi_maintenance.update_devices
+        data:
+          preview: false
+          require_idle: true
+        response_variable: reply
+        continue_on_error: true
+      - variables:
+          submitted: "{{ reply is defined and reply is mapping and reply.get('ok',false) and reply.get('committed',false) }}"
+      - if: "{{ submitted }}"
+        then:
+          - delay: "00:00:30"
+      - wait_template: >-
+          {% set ns = namespace(ok=true) %}
+          {% for r in rooms %}
+            {% if not is_number(states(r.temp)) or states(r.valve) not in ['on','off'] %}
+              {% set ns.ok = false %}
+            {% endif %}
+          {% endfor %}
+          {{ not submitted or (ns.ok and states(pump) in ['on','off'] and config_entry_attr(entry,'state') == 'loaded') }}
+        timeout: "00:03:00"
+        continue_on_timeout: true
+      - variables:
+          success: "{{ submitted and wait is defined and wait.completed }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.xiaomi_device_update
+        data:
+          value: "{{ today }} {{ now().strftime('%H:%M') }} {{ 'ok' if success else 'failed' }} {{ reply.get('count',0) if submitted else 0 }}"
+      - if: "{{ success }}"
+        then:
+          - action: persistent_notification.dismiss
+            data:
+              notification_id: xiaomi_device_update
+        else:
+          - action: persistent_notification.create
+            data:
+              notification_id: xiaomi_device_update
+              title: 小米设备列表更新未通过检查
+              message: 请检查登录、家庭选择、设备增删和传感器状态。
+          - action: notify.mobile_app_terence_de_iphone17
+            data:
+              title: 小米设备列表更新未通过检查
+              message: 请检查登录、家庭选择、设备增删和传感器状态。

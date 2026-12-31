@@ -1,0 +1,9 @@
+{
+  "domain": "xiaomi_maintenance",
+  "name": "Xiaomi Home Maintenance",
+  "version": "1.0.0",
+  "codeowners": [],
+  "dependencies": ["persistent_notification"],
+  "requirements": [],
+  "iot_class": "cloud_polling"
+}
