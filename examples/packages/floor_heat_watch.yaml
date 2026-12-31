@@ -2,8 +2,45 @@
 # Keep incident state across config-entry reloads. Prefix JSON to prevent HA native type conversion.
 xiaomi_maintenance:
   anchor: sensor.lumi_cn_lumi_158d00044c0213_v1_temperature_p_2_1
+  rooms: &heat_rooms
+    - key: zhu_wo
+      name: 主卧
+      temp: sensor.lumi_cn_lumi_158d00041f4592_v1_temperature_p_2_1
+      valve: switch.shuse_cn_2208034478_sskg6_on_p_3_1
+    - key: er_tong_fang
+      name: 儿童房
+      temp: sensor.lumi_cn_lumi_158d000406b1e1_v1_temperature_p_2_1
+      valve: switch.shuse_cn_2208034478_sskg6_on_p_4_1
+    - key: lao_ren_fang
+      name: 老人房
+      temp: sensor.lumi_cn_lumi_158d00044c0213_v1_temperature_p_2_1
+      valve: switch.yeelink_cn_358373839_sw1_on_p_3_1
+    - key: shu_fang
+      name: 书房
+      temp: sensor.lumi_cn_lumi_158d00044bc2eb_v1_temperature_p_2_1
+      valve: switch.yeelink_cn_404920863_sw1_on_p_2_1
+    - key: can_ting
+      name: 餐厅
+      temp: sensor.lumi_cn_lumi_158d00041e2f7c_v1_temperature_p_2_1
+      valve: switch.yeelink_cn_404920863_sw1_on_p_3_1
+    - key: qi_ju_shi
+      name: 起居室
+      temp: sensor.lumi_cn_lumi_158d0003cd3c36_v1_temperature_p_2_1
+      valve: switch.shuse_cn_2208034478_sskg6_on_p_2_1
+    - key: da_ting
+      name: 大厅
+      temp: sensor.lumi_cn_lumi_158d0003cd3c41_v1_temperature_p_2_1
+      valve: switch.yeelink_cn_358373839_sw1_on_p_2_1
+    - key: wan_ju_fang
+      name: 玩具房
+      temp: sensor.lumi_cn_lumi_158d0002b96514_v1_temperature_p_2_1
+      valve: switch.shuse_cn_2208034478_sskg6_on_p_10_1
+  pump: &heat_pump switch.lumi_cn_lumi_158d0001a5d316_v1_on_p_2_1
 
 input_text:
+  xiaomi_upgrade_status:
+    name: 小米升级兼容性检查
+    max: 255
   xiaomi_device_update:
     name: 小米设备列表维护记录
     max: 255
@@ -25,40 +62,8 @@ automation:
         seconds: '17'
     actions:
       - variables:
-          rooms: &heat_rooms
-            - key: zhu_wo
-              name: 主卧
-              temp: sensor.lumi_cn_lumi_158d00041f4592_v1_temperature_p_2_1
-              valve: switch.shuse_cn_2208034478_sskg6_on_p_3_1
-            - key: er_tong_fang
-              name: 儿童房
-              temp: sensor.lumi_cn_lumi_158d000406b1e1_v1_temperature_p_2_1
-              valve: switch.shuse_cn_2208034478_sskg6_on_p_4_1
-            - key: lao_ren_fang
-              name: 老人房
-              temp: sensor.lumi_cn_lumi_158d00044c0213_v1_temperature_p_2_1
-              valve: switch.yeelink_cn_358373839_sw1_on_p_3_1
-            - key: shu_fang
-              name: 书房
-              temp: sensor.lumi_cn_lumi_158d00044bc2eb_v1_temperature_p_2_1
-              valve: switch.yeelink_cn_404920863_sw1_on_p_2_1
-            - key: can_ting
-              name: 餐厅
-              temp: sensor.lumi_cn_lumi_158d00041e2f7c_v1_temperature_p_2_1
-              valve: switch.yeelink_cn_404920863_sw1_on_p_3_1
-            - key: qi_ju_shi
-              name: 起居室
-              temp: sensor.lumi_cn_lumi_158d0003cd3c36_v1_temperature_p_2_1
-              valve: switch.shuse_cn_2208034478_sskg6_on_p_2_1
-            - key: da_ting
-              name: 大厅
-              temp: sensor.lumi_cn_lumi_158d0003cd3c41_v1_temperature_p_2_1
-              valve: switch.yeelink_cn_358373839_sw1_on_p_2_1
-            - key: wan_ju_fang
-              name: 玩具房
-              temp: sensor.lumi_cn_lumi_158d0002b96514_v1_temperature_p_2_1
-              valve: switch.shuse_cn_2208034478_sskg6_on_p_10_1
-          pump: &heat_pump switch.lumi_cn_lumi_158d0001a5d316_v1_on_p_2_1
+          rooms: *heat_rooms
+          pump: *heat_pump
           store_id: input_text.floor_heat_watch_incident
           clock: "{{ as_timestamp(now()) | int }}"
           active: &heat_active "{{ is_state('input_boolean.floor_heat_automation_enabled','on') }}"
@@ -158,7 +163,9 @@ automation:
       # Commit the attempt before invoking a service which can time out.
       - if: "{{ retry and is_state('input_boolean.floor_heat_automation_enabled','on') and states(store_id) == 'v' ~ (record | to_json) }}"
         then:
-          - if: "{{ tries == 1 or '未上报' in detail or '未变化' in detail }}"
+          - if: >-
+              {{ states('input_text.xiaomi_upgrade_status').startswith('ok ')
+                 and (tries == 1 or '未上报' in detail or '未变化' in detail) }}
             then:
               - action: xiaomi_maintenance.update_devices
                 data:
@@ -265,7 +272,8 @@ automation:
           incident: "{{ states('input_text.floor_heat_watch_incident')[1:] | from_json({}) }}"
       - condition: template
         value_template: >-
-          {{ now().hour >= 1 and previous not in ['pending','unknown','unavailable'] and is_state('input_boolean.floor_heat_automation_enabled','on')
+          {{ states('input_text.xiaomi_upgrade_status').startswith('ok ')
+             and now().hour >= 1 and previous not in ['pending','unknown','unavailable'] and is_state('input_boolean.floor_heat_automation_enabled','on')
              and not previous.startswith(today ~ ' ')
              and 'start' not in incident and as_timestamp(now()) - incident.get('last',0) >= 1500
              and config_entry_attr(entry,'domain') == 'xiaomi_home'
@@ -340,3 +348,87 @@ automation:
             data:
               title: 小米设备列表更新未通过检查
               message: 请检查登录、家庭选择、设备增删和传感器状态。
+
+
+  - id: xiaomi_home_upgrade_guard
+    alias: Xiaomi Home Upgrade Guard
+    description: 启动后和版本变化时检查地暖实体并预演小米配置，失败暂停设备列表更新
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: homeassistant
+        event: start
+        id: startup
+      - trigger: state
+        entity_id: update.xiaomi_home_update
+        attribute: installed_version
+        id: version
+      - trigger: time_pattern
+        minutes: "/5"
+        seconds: "07"
+        id: periodic
+    actions:
+      - variables:
+          status_id: input_text.xiaomi_upgrade_status
+          before: "{{ states(status_id) }}"
+      - if: "{{ trigger is defined and trigger.id | default('') in ['startup','version'] }}"
+        then:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.xiaomi_upgrade_status
+            data:
+              value: pending
+          - delay: "00:01:30"
+      - action: xiaomi_maintenance.update_devices
+        data:
+          preview: true
+          check_upgrade: true
+        response_variable: review
+        continue_on_error: true
+      - if: "{{ review is defined and review is mapping and review.get('reason') == 'busy' }}"
+        then:
+          - stop: 正在执行其他维护任务，下轮复查
+      - variables:
+          passed: >-
+            {{ review is defined and review is mapping and review.get('ok') == true
+               and review.get('committed') == false and review.get('entities') == 17
+               and review.get('version') and review.get('count',0) > 0 }}
+          reason: >-
+            {{ review.get('reason','版本或实体校验未通过') if review is defined and review is mapping else '维护服务不可用' }}
+      - variables:
+          summary: >-
+            {{ ('ok ' ~ review.version ~ ' ' ~ review.entities ~ ' ' ~ review.count)
+               if passed else ('blocked ' ~ reason)[:250] }}
+      - if: "{{ states(status_id) != summary }}"
+        then:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.xiaomi_upgrade_status
+            data:
+              value: "{{ summary }}"
+      - if: "{{ not passed and before != summary }}"
+        then:
+          - action: persistent_notification.create
+            continue_on_error: true
+            data:
+              notification_id: xiaomi_upgrade_guard
+              title: 小米设备列表自动更新已暂停
+              message: "{{ reason }}。保留普通重载和地暖告警，每 5 分钟复查。"
+          - action: notify.mobile_app_terence_de_iphone17
+            data:
+              title: 小米升级兼容性检查未通过
+              message: "{{ reason }}。已暂停自动更新设备列表，保留普通重载和告警。"
+              data:
+                tag: xiaomi_upgrade_guard
+      - if: "{{ passed and before.startswith('blocked ') }}"
+        then:
+          - action: persistent_notification.dismiss
+            continue_on_error: true
+            data:
+              notification_id: xiaomi_upgrade_guard
+          - action: notify.mobile_app_terence_de_iphone17
+            data:
+              title: 小米设备列表自动更新已恢复
+              message: "{{ review.version }} 已通过设备列表预演和 17 个小米地暖实体检查。"
+              data:
+                tag: xiaomi_upgrade_guard

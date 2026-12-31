@@ -44,7 +44,7 @@ async def refresh(manager, entry, commit, ready):
         if count < 1 or removed or added < 0 or added > max(5, count // 10):
             raise ValueError(f"review list changes +{added} -{removed}")
         if commit:
-            if entry.data != original or not ready():
+            if entry.data != original or not await ready():
                 raise ValueError("conditions changed during refresh")
             await submit("config_confirm", {"confirm": True})
             if form.get("type") != "create_entry":

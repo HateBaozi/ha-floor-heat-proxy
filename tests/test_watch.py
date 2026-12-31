@@ -88,5 +88,35 @@ class Watch(unittest.TestCase):
         self.assertTrue(self.tick(0,3880)['restored'])
         self.assertFalse(self.tick(0,3940)['restored'])
 
-if __name__=='__main__':
+
+
+class UpgradeAutomation(unittest.TestCase):
+    def test_failure_and_recovery(self):
+        guard = next(x for x in AUTOS if x["id"] == "xiaomi_home_upgrade_guard")
+        env = NativeEnvironment(undefined=StrictUndefined)
+        actions = guard["actions"]
+        for response, expected in [
+            (dict(ok=True, entities=17, version="v0.5.0", count=112, committed=False), True),
+            (dict(ok=True, entities=16, version="v0.5.0", count=112, committed=False), False),
+            (dict(ok=False, reason="需要重启"), False),
+            (None, False),
+        ]:
+            values = {"review": response}
+            for action in actions:
+                for name, template in action.get("variables", {}).items():
+                    if name in ("reason", "passed", "summary"):
+                        values[name] = env.from_string(template).render(values)
+            self.assertEqual(values["passed"], expected)
+            self.assertTrue(values["summary"].startswith("ok " if expected else "blocked "))
+
+    def test_blocked_fallback(self):
+        env = NativeEnvironment(undefined=StrictUndefined)
+        branch = AUTOS[0]["actions"][-1]["then"][0]
+        self.assertEqual(branch["else"][0]["action"], "homeassistant.reload_config_entry")
+        for status, expected in [("blocked failure",False), ("pending",False), ("ok v1 17 112",True)]:
+            result = env.from_string(branch["if"]).render(states=lambda _:status, tries=1, detail="未上报")
+            self.assertEqual(result,expected)
+
+
+if __name__ == "__main__":
     unittest.main()
