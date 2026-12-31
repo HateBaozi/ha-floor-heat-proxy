@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import math
+import logging
 from collections.abc import Mapping
 from typing import Any
 
@@ -14,13 +17,14 @@ from homeassistant.components.climate.const import (
     HVACMode,
 )
 from homeassistant.const import ATTR_ENTITY_ID, ATTR_TEMPERATURE, CONF_NAME, CONF_UNIQUE_ID, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 
 from .const import (
+    DOMAIN,
     CONF_ENABLED_ENTITY,
     CONF_HEAT_DEMAND_ENTITY,
     CONF_HVAC_ACTION_ENTITY,
@@ -37,6 +41,8 @@ from .const import (
     DEFAULT_TARGET_TEMP_STEP,
     PRESET_MODES,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend(
     {
@@ -88,6 +94,7 @@ class FloorHeatProxyClimate(ClimateEntity):
     def __init__(self, hass: HomeAssistant, config: ConfigType) -> None:
         """Initialize the proxy climate entity."""
         self.hass = hass
+        self._archive_config = dict(config)
         self._attr_name = config[CONF_NAME]
         self._attr_unique_id = config[CONF_UNIQUE_ID]
         self._temperature_sensor = config[CONF_TEMPERATURE_SENSOR]
@@ -100,6 +107,8 @@ class FloorHeatProxyClimate(ClimateEntity):
         self._valve_switch_entity = config[CONF_VALVE_SWITCH_ENTITY]
         self._sensor_valid_entity = config[CONF_SENSOR_VALID_ENTITY]
         self._preset_temperatures: Mapping[str, float] = config[CONF_PRESET_TEMPERATURES]
+        self._preset_write_lock = asyncio.Lock()
+        self._last_applied_preset_state: State | None = None
         self._attr_icon = "mdi:radiator"
         self._enable_turn_on_off_backwards_compatibility = False
 
@@ -154,13 +163,15 @@ class FloorHeatProxyClimate(ClimateEntity):
             STATE_UNAVAILABLE,
             "",
         }
+        predicted = self._float_state(self._predicted_temperature_entity)
         return {
-            "predicted_temperature": self._float_state(self._predicted_temperature_entity),
+            "predicted_temperature": predicted,
+            "prediction_available": predicted is not None,
             "heat_demand": self._state(self._heat_demand_entity),
             "sensor_valid": self._state(self._sensor_valid_entity),
             "valve_state": self._state(self._valve_switch_entity),
             "valve_available": valve_available,
-            "control_ready": valve_available and self._state(self._sensor_valid_entity) == "on",
+            "control_ready": valve_available and self._state(self._sensor_valid_entity) == "on" and predicted is not None,
             "temperature_sensor_entity": self._temperature_sensor,
             "target_temperature_entity": self._target_temperature_entity,
             "enabled_entity": self._enabled_entity,
@@ -193,11 +204,36 @@ class FloorHeatProxyClimate(ClimateEntity):
                 self._handle_dependency_change,
             )
         )
+        archive = getattr(self.hass, "data", {}).get(DOMAIN, {}).get("archive")
+        if archive is not None:
+            try:
+                self.async_on_remove(archive.register_climate(self.entity_id, self._archive_config))
+            except Exception:
+                _LOGGER.exception("Could not register climate with observation archive")
         self.async_write_ha_state()
 
-    @callback
-    def _handle_dependency_change(self, event) -> None:
-        """Write HA state when any dependency changes."""
+    async def _handle_dependency_change(self, event) -> None:
+        """Apply deliberate preset changes, then refresh dependent state."""
+        if event.data.get("entity_id") == self._preset_entity:
+            old_state = event.data.get("old_state")
+            new_state = event.data.get("new_state")
+            # Restoring a helper must not overwrite a restored/manual target.
+            if (
+                self.hass.is_running
+                and old_state is not None
+                and new_state is not None
+                and old_state.state in PRESET_MODES
+                and new_state.state in PRESET_MODES
+                and old_state.state != new_state.state
+            ):
+                async with self._preset_write_lock:
+                    # A newer selection may have arrived while this event waited.
+                    if (
+                        self.hass.states.get(self._preset_entity) is new_state
+                        and self._last_applied_preset_state is not new_state
+                    ):
+                        await self._async_apply_preset_temperature(new_state.state)
+                        self._last_applied_preset_state = new_state
         self.async_write_ha_state()
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
@@ -233,15 +269,23 @@ class FloorHeatProxyClimate(ClimateEntity):
         if preset_mode not in PRESET_MODES:
             raise ValueError(f"Unsupported preset mode: {preset_mode}")
 
-        await self._async_select_option(self._preset_entity, preset_mode)
+        async with self._preset_write_lock:
+            await self._async_select_option(self._preset_entity, preset_mode)
+            selected_state = self.hass.states.get(self._preset_entity)
+            if selected_state is not None and selected_state.state == preset_mode:
+                # Explicitly selecting the current preset reapplies its target.
+                await self._async_apply_preset_temperature(preset_mode)
+                self._last_applied_preset_state = selected_state
 
+        self.async_write_ha_state()
+
+    async def _async_apply_preset_temperature(self, preset_mode: str) -> None:
+        """Use the room's configured mapping as the only preset target source."""
         if preset_mode != "none" and preset_mode in self._preset_temperatures:
             await self._async_set_number_entity(
                 self._target_temperature_entity,
                 self._preset_temperatures[preset_mode],
             )
-
-        self.async_write_ha_state()
 
     def _state(self, entity_id: str) -> str:
         """Return entity state as a string."""
@@ -256,7 +300,8 @@ class FloorHeatProxyClimate(ClimateEntity):
         if state in {STATE_UNKNOWN, STATE_UNAVAILABLE, ""}:
             return None
         try:
-            return float(state)
+            value = float(state)
+            return value if math.isfinite(value) else None
         except (TypeError, ValueError):
             return None
 

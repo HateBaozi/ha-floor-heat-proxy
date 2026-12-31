@@ -8,7 +8,7 @@
   predicted_temperature_entity: sensor.floor_heat_zhu_wo_predicted_temp
   heat_demand_entity: binary_sensor.floor_heat_zhu_wo_heat_demand
   hvac_action_entity: sensor.floor_heat_zhu_wo_hvac_action
-  valve_switch_entity: switch.yeelink_cn_358374474_sw1_on_p_3_1
+  valve_switch_entity: switch.shuse_cn_2208034478_sskg6_on_p_3_1
   sensor_valid_entity: binary_sensor.floor_heat_zhu_wo_sensor_valid
 
 - platform: floor_heat_proxy
@@ -21,7 +21,7 @@
   predicted_temperature_entity: sensor.floor_heat_er_tong_fang_predicted_temp
   heat_demand_entity: binary_sensor.floor_heat_er_tong_fang_heat_demand
   hvac_action_entity: sensor.floor_heat_er_tong_fang_hvac_action
-  valve_switch_entity: switch.yeelink_cn_358374550_sw1_on_p_2_1
+  valve_switch_entity: switch.shuse_cn_2208034478_sskg6_on_p_4_1
   sensor_valid_entity: binary_sensor.floor_heat_er_tong_fang_sensor_valid
 
 - platform: floor_heat_proxy
@@ -73,7 +73,7 @@
   predicted_temperature_entity: sensor.floor_heat_qi_ju_shi_predicted_temp
   heat_demand_entity: binary_sensor.floor_heat_qi_ju_shi_heat_demand
   hvac_action_entity: sensor.floor_heat_qi_ju_shi_hvac_action
-  valve_switch_entity: switch.yeelink_cn_358374474_sw1_on_p_2_1
+  valve_switch_entity: switch.shuse_cn_2208034478_sskg6_on_p_2_1
   sensor_valid_entity: binary_sensor.floor_heat_qi_ju_shi_sensor_valid
 
 - platform: floor_heat_proxy
@@ -99,6 +99,6 @@
   predicted_temperature_entity: sensor.floor_heat_wan_ju_fang_predicted_temp
   heat_demand_entity: binary_sensor.floor_heat_wan_ju_fang_heat_demand
   hvac_action_entity: sensor.floor_heat_wan_ju_fang_hvac_action
-  valve_switch_entity: switch.yeelink_cn_358374550_sw1_on_p_3_1
+  valve_switch_entity: switch.shuse_cn_2208034478_sskg6_on_p_10_1
   sensor_valid_entity: binary_sensor.floor_heat_wan_ju_fang_sensor_valid
 

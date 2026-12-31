@@ -1,7 +1,7 @@
 {
   "domain": "floor_heat_proxy",
   "name": "Floor Heat Proxy",
-  "version": "0.1.0",
+  "version": "0.5.1",
   "documentation": "https://github.com/chentian/ha-floor-heat-proxy",
   "issue_tracker": "https://github.com/chentian/ha-floor-heat-proxy/issues",
   "codeowners": [
@@ -13,4 +13,3 @@
     "custom_components.floor_heat_proxy"
   ]
 }
-

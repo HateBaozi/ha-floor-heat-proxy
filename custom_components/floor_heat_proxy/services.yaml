@@ -1,2 +1,29 @@
-{}
+archive_status:
+  name: 地暖专项归档状态
+  description: 只读返回归档路径、采样状态、写入与丢弃计数和最近错误；不会控制设备。
 
+device_command:
+  name: 有时限的地暖设备指令
+  description: 设备调用及反馈确认共享5秒期限；返回剩余反馈等待时间，水路保护由协调器处理。
+  fields:
+    entity_id:
+      required: true
+      selector:
+        text:
+    command:
+      required: true
+      selector:
+        select:
+          options: ["on", "off", "heat"]
+command_result:
+  name: 地暖设备执行结果
+  description: 按实际设备累计未确认次数，超过3次创建一次持久通知，确认恢复后清除。
+  fields:
+    entity_id:
+      required: true
+      selector:
+        text:
+    success:
+      required: true
+      selector:
+        boolean:
